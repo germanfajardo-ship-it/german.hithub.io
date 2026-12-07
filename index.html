@@ -138,10 +138,10 @@ a{color:#69d6ff}
  </div><div class="callout" id="statnote">Selecciona una parroquia para interpretar la distribución de precios.</div></section>
 </div>
 
-<section class="panel"><h2>Gráficos estadísticos interactivos</h2><p class="sub">Los gráficos se actualizan según la selección actual. Los valores extremos pueden comprimir la escala; revisa también el precio por m².</p>
+<section class="panel"><h2>Gráficos estadísticos interactivos</h2><p class="sub">Los gráficos muestran cómo se distribuyen los precios y cómo se relacionan con la superficie de los terrenos.</p>
  <div class="chartgrid">
   <div><h2>Histograma de precios</h2><div class="chartbox"><canvas id="hist"></canvas></div></div>
-  <div><h2>Diagrama de cajas (resumen de cuartiles)</h2><div class="chartbox"><canvas id="box"></canvas></div></div>
+  <div><h2>Diagrama de cajas (cuartiles)</h2><div class="chartbox"><canvas id="box"></canvas></div></div>
   <div><h2>Precio vs. metraje</h2><div class="chartbox"><canvas id="scatter"></canvas></div></div>
   <div><h2>Precio promedio y mediano</h2><div class="chartbox"><canvas id="means"></canvas></div></div>
  </div>
@@ -149,7 +149,6 @@ a{color:#69d6ff}
 
 <section class="panel" id="advancedCharts">
  <h2>Gráficos estadísticos adicionales</h2>
- <p class="sub">Estos cinco gráficos se recalculan automáticamente con los filtros de parroquia, topografía, ubicación, servicios básicos y alcantarillado.</p>
  <div class="chartgrid">
   <div><h2>1. Boxplot comparativo por parroquia</h2><div class="chartbox"><canvas id="parishBox"></canvas></div></div>
   <div><h2>2. Dispersión con línea de regresión</h2><div class="chartbox"><canvas id="regression"></canvas></div></div>
@@ -157,7 +156,6 @@ a{color:#69d6ff}
   <div><h2>4. Ranking de mediana del precio por m²</h2><div class="chartbox"><canvas id="sqmRanking"></canvas></div></div>
   <div><h2>5. Distribución acumulada del precio por m² (ECDF)</h2><div class="chartbox"><canvas id="ecdf"></canvas></div></div>
  </div>
- <div class="callout" id="advancedChartsNote">Los gráficos muestran únicamente los terrenos que cumplen todos los filtros activos.</div>
 </section>
 
 
@@ -260,21 +258,76 @@ function filtered(){
 }
 function setText(id,v){$(id).textContent=v}
 function destroyChart(id){if(charts[id])charts[id].destroy()}
+const histogramLabelsPlugin = {
+ id:'histogramLabels',
+ afterDatasetsDraw(chart){
+  if(chart.canvas.id!=='hist') return;
+  const {ctx}=chart;
+  chart.data.datasets.forEach((dataset,index)=>{
+   const meta=chart.getDatasetMeta(index);
+   meta.data.forEach((bar,i)=>{
+    const value=dataset.data[i]; if(value===0) return;
+    const pos=bar.tooltipPosition();
+    ctx.save();ctx.fillStyle='#e5f4ff';ctx.font='bold 11px Arial';ctx.textAlign='center';
+    ctx.fillText(value,pos.x,pos.y-8);ctx.restore();
+   });
+  });
+ }
+};
+Chart.register(histogramLabelsPlugin);
 function drawChart(id,type,data,options={}){destroyChart(id);charts[id]=new Chart($(id),{type,data,options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},...options}})}
-function histogram(a){if(!a.length)return {labels:[],counts:[]};let mn=Math.min(...a),mx=Math.max(...a),bins=Math.min(10,Math.max(4,Math.ceil(Math.sqrt(a.length)))),w=(mx-mn||1)/bins,counts=Array(bins).fill(0);a.forEach(v=>counts[Math.min(bins-1,Math.floor((v-mn)/w))]++);return {labels:counts.map((_,i)=>`${money(mn+i*w)} a ${money(mn+(i+1)*w)}`),counts}}
-function drawBoxPlot(a){
- destroyChart('box'); const canvas=$('box'), parent=canvas.parentElement; const w=Math.max(280,parent.clientWidth),h=250,dpr=window.devicePixelRatio||1;
- canvas.width=w*dpr;canvas.height=h*dpr;canvas.style.width='100%';canvas.style.height=h+'px';
- const ctx=canvas.getContext('2d');ctx.scale(dpr,dpr);ctx.clearRect(0,0,w,h);
- if(!a.length){ctx.fillStyle='#687985';ctx.font='13px Arial';ctx.fillText('Sin datos para esta selección',18,35);return;}
- const mn=Math.min(...a),mx=Math.max(...a),q1=quantile(a,.25),med=median(a),q3=quantile(a,.75),pad=28,span=mx-mn||1;
- const x=v=>pad+(v-mn)/span*(w-pad*2),y=h/2;
- ctx.strokeStyle='#687985';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(x(mn),y);ctx.lineTo(x(mx),y);ctx.moveTo(x(mn),y-15);ctx.lineTo(x(mn),y+15);ctx.moveTo(x(mx),y-15);ctx.lineTo(x(mx),y+15);ctx.stroke();
- ctx.fillStyle='#dcefeb';ctx.strokeStyle='#167d78';ctx.lineWidth=2;ctx.fillRect(x(q1),y-35,Math.max(2,x(q3)-x(q1)),70);ctx.strokeRect(x(q1),y-35,Math.max(2,x(q3)-x(q1)),70);
- ctx.strokeStyle='#17324d';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(x(med),y-35);ctx.lineTo(x(med),y+35);ctx.stroke();
- ctx.fillStyle='#435563';ctx.font='11px Arial';ctx.textAlign='center';ctx.fillText('Mín: '+money(mn),x(mn),h-18);ctx.fillText('Q1: '+money(q1),x(q1),y-47);ctx.fillText('Mediana: '+money(med),x(med),y+55);ctx.fillText('Q3: '+money(q3),x(q3),y-47);ctx.fillText('Máx: '+money(mx),x(mx),h-18);
+function histogram(a){
+ if(!a.length)return {labels:[],fullLabels:[],counts:[]};
+ const values=[...a].filter(Number.isFinite).sort((x,y)=>x-y);
+ if(!values.length)return {labels:[],fullLabels:[],counts:[]};
+ const p90=quantile(values,.90),main=values.filter(v=>v<=p90),tail=values.filter(v=>v>p90);
+ const mn=Math.min(...main),mx=Math.max(...main),bins=5,w=(mx-mn||1)/bins;
+ const counts=Array(bins).fill(0);
+ main.forEach(v=>counts[Math.min(bins-1,Math.floor((v-mn)/w))]++);
+ const labels=counts.map((_,i)=>`${money(mn+i*w)} a ${money(mn+(i+1)*w)}`);
+ const fullLabels=labels.map((label,i)=>`Intervalo ${i+1}: ${label}`);
+ if(tail.length){const maxPrice=Math.max(...values);labels.push('P90 – Máximo');fullLabels.push(`Precios superiores al P90: ${money(p90)} hasta ${money(maxPrice)}`);counts.push(tail.length);}
+ return {labels,fullLabels,counts};
 }
-
+function drawBoxPlot(a){
+ destroyChart('box');
+ const canvas=$('box'), parent=canvas.parentElement;
+ const w=Math.max(300,parent.clientWidth),h=270,dpr=window.devicePixelRatio||1;
+ canvas.width=w*dpr;canvas.height=h*dpr;canvas.style.width='100%';canvas.style.height=h+'px';
+ const ctx=canvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
+ const values=a.filter(Number.isFinite).sort((x,y)=>x-y);
+ if(!values.length){
+  ctx.fillStyle='#a9c5ed';ctx.font='13px Arial';
+  ctx.fillText('Sin datos para esta selección',18,35);return;
+ }
+ const q1=quantile(values,.25),med=median(values),q3=quantile(values,.75);
+ const min=values[0],max=values[values.length-1],pad=34,plotW=w-pad*2,span=max-min||1;
+ const x=v=>pad+(v-min)/span*plotW,y=h*.43,boxH=58;
+ // Axis and tick labels
+ ctx.strokeStyle='#607b98';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(pad,h-55);ctx.lineTo(w-pad,h-55);ctx.stroke();
+ ctx.fillStyle='#b9d3f2';ctx.font='10px Arial';ctx.textAlign='center';
+ for(let i=0;i<=4;i++){
+  const v=min+(max-min)*i/4,px=x(v);
+  ctx.beginPath();ctx.moveTo(px,h-59);ctx.lineTo(px,h-51);ctx.stroke();
+  ctx.fillText(money(v),px,h-34);
+ }
+ // Whiskers extend to the actual minimum and maximum: no outlier rule is applied
+ ctx.strokeStyle='#9bc5e8';ctx.lineWidth=2;ctx.beginPath();
+ ctx.moveTo(x(min),y);ctx.lineTo(x(max),y);
+ ctx.moveTo(x(min),y-10);ctx.lineTo(x(min),y+10);
+ ctx.moveTo(x(max),y-10);ctx.lineTo(x(max),y+10);ctx.stroke();
+ // Interquartile box and median
+ ctx.fillStyle='#dcefeb';ctx.strokeStyle='#35b9aa';ctx.lineWidth=2;
+ ctx.fillRect(x(q1),y-boxH/2,Math.max(2,x(q3)-x(q1)),boxH);
+ ctx.strokeRect(x(q1),y-boxH/2,Math.max(2,x(q3)-x(q1)),boxH);
+ ctx.strokeStyle='#17324d';ctx.lineWidth=3;ctx.beginPath();
+ ctx.moveTo(x(med),y-boxH/2);ctx.lineTo(x(med),y+boxH/2);ctx.stroke();
+ // Quartile labels and actual range
+ ctx.fillStyle='#dce9f7';ctx.font='11px Arial';ctx.textAlign='left';
+ ctx.fillText(`Q1 ${money(q1)}   Mediana ${money(med)}   Q3 ${money(q3)}`,pad,22);
+ ctx.fillStyle='#9bc5e8';ctx.textAlign='right';
+ ctx.fillText(`Mínimo: ${money(min)} | Máximo: ${money(max)}`,w-pad,h-10);
+}
 function drawParishBoxPlot(base){
  const canvas=$('parishBox'), parent=canvas.parentElement, w=Math.max(300,parent.clientWidth),h=300,dpr=window.devicePixelRatio||1;
  canvas.width=w*dpr;canvas.height=h*dpr;canvas.style.width='100%';canvas.style.height=h+'px';
@@ -312,15 +365,14 @@ function updateAdvancedCharts(base){
   {type:'scatter',label:'Terrenos',data:points,backgroundColor:'#19b9ee',pointRadius:4},
   ...(regressionData.length?[{type:'line',label:'Tendencia lineal',data:regressionData,borderColor:'#ffc45c',borderWidth:2,pointRadius:0,fill:false}]:[])
  ]},{plugins:{legend:{display:true,labels:{color:'#b8d4f2'}}},scales:{x:{title:{display:true,text:'Metraje (m²)'}},y:{title:{display:true,text:'Precio total (USD)'},ticks:{callback:v=>money(v)}}}});
- const h=histogram(validSqm.map(r=>r.sqm));
- drawChart('sqmHist','bar',{labels:h.labels,datasets:[{label:'Terrenos',data:h.counts,backgroundColor:'#159bd4'}]},{scales:{x:{ticks:{display:false}},y:{beginAtZero:true,title:{display:true,text:'Número de terrenos'}}}});
+ const sqmHistogram=histogram(validSqm.map(r=>r.sqm));
+ drawChart('sqmHist','bar',{labels:sqmHistogram.labels,datasets:[{label:'Terrenos',data:sqmHistogram.counts,backgroundColor:'#159bd4'}]},{plugins:{tooltip:{callbacks:{title:(items)=>sqmHistogram.fullLabels[items[0].dataIndex]||''}}},scales:{x:{ticks:{color:'#b9d3f2',autoSkip:true,maxTicksLimit:6,maxRotation:0,minRotation:0,font:{size:10},padding:8}},y:{beginAtZero:true,title:{display:true,text:'Número de terrenos'}}}});
  const names=[...new Set(validSqm.map(r=>clean(r.x.Parroquia)).filter(Boolean))];
  const ranked=names.map(name=>({name,value:median(validSqm.filter(r=>clean(r.x.Parroquia)===name).map(r=>r.sqm))})).filter(r=>r.value!==null).sort((a,b)=>a.value-b.value);
  drawChart('sqmRanking','bar',{labels:ranked.map(r=>r.name),datasets:[{label:'Mediana USD/m²',data:ranked.map(r=>r.value),backgroundColor:'#18b7e8'}]},{indexAxis:'y',scales:{x:{beginAtZero:true,title:{display:true,text:'Mediana del precio por m²'},ticks:{callback:v=>money(v)}}}});
  const sorted=[...validSqm].map(r=>r.sqm).sort((a,b)=>a-b);
  const ecdf=sorted.map((v,i)=>({x:v,y:(i+1)/sorted.length*100}));
  drawChart('ecdf','scatter',{datasets:[{type:'line',label:'Porcentaje acumulado',data:ecdf,borderColor:'#24c99a',backgroundColor:'#24c99a',pointRadius:0,stepped:'before',borderWidth:2,fill:false}]},{plugins:{legend:{display:true,labels:{color:'#b8d4f2'}}},scales:{x:{type:'linear',title:{display:true,text:'Precio por m² (USD)'},ticks:{callback:v=>money(v)}},y:{min:0,max:100,title:{display:true,text:'Terrenos acumulados (%)'},ticks:{callback:v=>v+'%'}}}});
- setText('advancedChartsNote',`Los cinco gráficos utilizan ${base.length} terreno(s) que cumplen todos los filtros actuales. ${validSqm.length} tienen precio por m² disponible o calculable; los gráficos que requieren esa variable utilizan únicamente esos registros.`);
 }
 
 function update(){
@@ -357,7 +409,7 @@ function update(){
   }
  }
  setText('statnote',prices.length?`En la selección actual, la mitad de los terrenos tiene un precio igual o inferior a ${money(q2)}. El 50 % central de los precios se encuentra entre ${money(q1)} y ${money(q3)} (RIC: ${money(iqr)}). ${out} registro(s) quedan fuera de los límites de 1,5×RIC; son posibles valores atípicos que conviene revisar, no eliminar automáticamente.`:'No hay registros para calcular estadísticos con estos filtros.');
- let h=histogram(prices);drawChart('hist','bar',{labels:h.labels,datasets:[{data:h.counts,backgroundColor:'#4c9b96'}]},{scales:{x:{ticks:{display:false}},y:{beginAtZero:true,title:{display:true,text:'Número de terrenos'}}}});
+ let h=histogram(prices);drawChart('hist','bar',{labels:h.labels,datasets:[{data:h.counts,backgroundColor:'#4c9b96'}]},{plugins:{tooltip:{callbacks:{title:(items)=>h.fullLabels[items[0].dataIndex]||''}}},scales:{x:{ticks:{color:'#b9d3f2',autoSkip:true,maxTicksLimit:6,maxRotation:0,minRotation:0,font:{size:10},padding:10}},y:{beginAtZero:true,title:{display:true,text:'Número de terrenos'}}}});
  drawBoxPlot(prices);
  drawChart('scatter','scatter',{datasets:[{label:'Terrenos',data:d.filter(x=>num(x.Metraje)!==null&&num(x.Valor)!==null).map(x=>({x:num(x.Metraje),y:num(x.Valor)})),backgroundColor:'#167d78'}]},{scales:{x:{title:{display:true,text:'Metraje (m²)'}},y:{title:{display:true,text:'Precio (USD)'},ticks:{callback:v=>money(v)}}}});
  let avgBy=mean(prices),medBy=median(prices);drawChart('means','bar',{labels:['Promedio','Mediana'],datasets:[{data:[avgBy||0,medBy||0],backgroundColor:['#e0a63b','#167d78']}]},{scales:{y:{ticks:{callback:v=>money(v)}}}});
